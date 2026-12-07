@@ -14,11 +14,14 @@ resource "aws_vpc" "vpc_local_name" {
   }
 
 }
+data "aws_availability_zones" "available" {
+  state = "available"
+}
 
 resource "aws_subnet" "public_subnet1" {
   vpc_id                  = aws_vpc.vpc_local_name.id
-  cidr_block              = "10.0.1.0/24"
-  availability_zone       = "ap-south-1a"
+  cidr_block              = cidrsubnet(var.vpc_cidr, 8, 1)
+  availability_zone       = data.aws_availability_zones.available.names[0]
   map_public_ip_on_launch = true
   tags = {
     Name = "Public_subnet1"
@@ -28,8 +31,8 @@ resource "aws_subnet" "public_subnet1" {
 
 resource "aws_subnet" "public_subnet2" {
   vpc_id                  = aws_vpc.vpc_local_name.id
-  cidr_block              = "10.0.2.0/24"
-  availability_zone       = "ap-south-1b"
+  cidr_block              = cidrsubnet(var.vpc_cidr, 8, 2)
+  availability_zone       = data.aws_availability_zones.available.names[1]
   map_public_ip_on_launch = true
   tags = {
     Name = "Public_subnet2"
@@ -37,8 +40,8 @@ resource "aws_subnet" "public_subnet2" {
 }
 resource "aws_subnet" "private_subnet1" {
   vpc_id            = aws_vpc.vpc_local_name.id
-  cidr_block        = "10.0.11.0/24"
-  availability_zone = "ap-south-1a"
+  cidr_block        = cidrsubnet(var.vpc_cidr, 8, 11)
+  availability_zone = data.aws_availability_zones.available.names[0]
 
   tags = {
     Name = "private_subnet1"
@@ -46,8 +49,8 @@ resource "aws_subnet" "private_subnet1" {
 }
 resource "aws_subnet" "private_subnet2" {
   vpc_id            = aws_vpc.vpc_local_name.id
-  cidr_block        = "10.0.12.0/24"
-  availability_zone = "ap-south-1b"
+  cidr_block        = cidrsubnet(var.vpc_cidr, 8, 12)
+  availability_zone = data.aws_availability_zones.available.names[1]
   tags = {
     Name = "private_subnet2"
   }
@@ -294,3 +297,8 @@ resource "aws_lb_listener" "alb_listener" {
 output "alb_url" {
   value = "http://${aws_lb.alb_for_ec2.dns_name}"
 }
+
+
+
+
+                                        
