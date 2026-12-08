@@ -18,41 +18,23 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
-resource "aws_subnet" "public_subnet1" {
-  vpc_id                  = aws_vpc.vpc_local_name.id
-  cidr_block              = cidrsubnet(var.vpc_cidr, 8, 1)
-  availability_zone       = data.aws_availability_zones.available.names[0]
-  map_public_ip_on_launch = true
-  tags = {
-    Name = "Public_subnet1"
-  }
-}
+resource "aws_subnet" "this" {
+  for_each = local.subnets
 
+  vpc_id = aws_vpc.vpc_local_name.id
 
-resource "aws_subnet" "public_subnet2" {
-  vpc_id                  = aws_vpc.vpc_local_name.id
-  cidr_block              = cidrsubnet(var.vpc_cidr, 8, 2)
-  availability_zone       = data.aws_availability_zones.available.names[1]
-  map_public_ip_on_launch = true
-  tags = {
-    Name = "Public_subnet2"
-  }
-}
-resource "aws_subnet" "private_subnet1" {
-  vpc_id            = aws_vpc.vpc_local_name.id
-  cidr_block        = cidrsubnet(var.vpc_cidr, 8, 11)
-  availability_zone = data.aws_availability_zones.available.names[0]
+  cidr_block = cidrsubnet(
+    var.vpc_cidr,
+    8,
+    each.value.netnum
+  )
+
+  availability_zone = data.aws_availability_zones.available.names[each.value.az_index]
+
+  map_public_ip_on_launch = each.value.is_public
 
   tags = {
-    Name = "private_subnet1"
-  }
-}
-resource "aws_subnet" "private_subnet2" {
-  vpc_id            = aws_vpc.vpc_local_name.id
-  cidr_block        = cidrsubnet(var.vpc_cidr, 8, 12)
-  availability_zone = data.aws_availability_zones.available.names[1]
-  tags = {
-    Name = "private_subnet2"
+    Name = each.value.subnet_name
   }
 }
 resource "aws_internet_gateway" "igw" {
@@ -77,71 +59,62 @@ resource "aws_route_table" "public_rt" {
 
 }
 
-resource "aws_route_table_association" "public_subnet1_association" {
-  subnet_id      = aws_subnet.public_subnet1.id
+
+resource "aws_route_table_association" "public" {
+  for_each = toset([
+    "public_subnet1",
+    "public_subnet2"
+  ])
+
+  subnet_id      = aws_subnet.this[each.value].id
   route_table_id = aws_route_table.public_rt.id
 }
 
-resource "aws_route_table_association" "public_subnet2_association" {
-  subnet_id      = aws_subnet.public_subnet2.id
-  route_table_id = aws_route_table.public_rt.id
+resource "aws_eip" "this" {
+  for_each = local.nat_gateways
 
-}
-resource "aws_eip" "nat_ip1" {
-  domain = "vpc"
-}
-resource "aws_eip" "nat_ip2" {
   domain = "vpc"
 }
 
-resource "aws_nat_gateway" "NAT1" {
-  allocation_id = aws_eip.nat_ip1.id
-  subnet_id     = aws_subnet.public_subnet1.id
-  # Inside NAT1
-depends_on = [
-  aws_route_table_association.public_subnet1_association
-]
+resource "aws_nat_gateway" "this" {
+  for_each = local.nat_gateways
+
+  allocation_id = aws_eip.this[each.key].id
+
+  subnet_id = aws_subnet.this[
+    each.value.public_subnet_key
+  ].id
+
+  # Preserve the original dependency on public route associations.
+  depends_on = [
+  aws_route_table_association.public
+ ]
+
   tags = {
-    Name = "gw NAT1"
+    Name = each.value.nat_name
   }
 }
-  
-resource "aws_nat_gateway" "NAT2" {
-  allocation_id = aws_eip.nat_ip2.id
-  subnet_id     = aws_subnet.public_subnet2.id
-  # Inside NAT2
-depends_on = [
-  aws_route_table_association.public_subnet2_association
-]
-  tags = {
-    Name = "gw NAT2"
-  }
-} 
 
-resource "aws_route_table" "private_rt1" {
+resource "aws_route_table" "private" {
+  for_each = local.private_route_tables
+
   vpc_id = aws_vpc.vpc_local_name.id
 
   route {
     cidr_block = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.NAT1.id
-  }
-}
-resource "aws_route_table" "private_rt2"     { 
-  vpc_id = aws_vpc.vpc_local_name.id
-  route {
-    cidr_block = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.NAT2.id
-  }
-}
-resource "aws_route_table_association" "private_asso_1" {
-  subnet_id      = aws_subnet.private_subnet1.id
-  route_table_id = aws_route_table.private_rt1.id
-}
-resource "aws_route_table_association" "private_asso_2" {
-  subnet_id      = aws_subnet.private_subnet2.id
-  route_table_id = aws_route_table.private_rt2.id
-}
 
+    nat_gateway_id = aws_nat_gateway.this[
+      each.value.nat_gateway_key
+    ].id
+  }
+}
+resource "aws_route_table_association" "private" {
+  for_each = local.private_route_tables
+
+  subnet_id = aws_subnet.this[each.value.subnet_key].id
+
+  route_table_id = aws_route_table.private[each.key].id
+}
 resource "aws_security_group" "alb_security_grp" {
   name        = "allow_http"
   description = "Allow http inbound traffic and all outbound traffic"
@@ -211,74 +184,54 @@ data "aws_ami" "amazon_linux" {
   }
 }
 
-resource "aws_instance" "ec2_private_1" {
-  ami           = data.aws_ami.amazon_linux.id 
-  #ami           = "ami-004e6f1b426175979" if i can copy paste from aws console (access) then i can directly put that id in instance block...
+
+resource "aws_instance" "this" {
+  for_each = local.ec2_instances
+
+  ami           = data.aws_ami.amazon_linux.id
   instance_type = "t3.micro"
-  subnet_id = aws_subnet.private_subnet1.id
+
+  subnet_id = aws_subnet.this[each.value.subnet_key].id
+
   associate_public_ip_address = false
-  vpc_security_group_ids = [ aws_security_group.ec2_security_grp.id ]
-   user_data = <<-EOF
-  #!/bin/bash
-  dnf update -y
-  dnf install -y nginx
-   echo "<h1>Response from Server 1</h1>" > /usr/share/nginx/html/index.html
-  systemctl enable nginx
-  systemctl start nginx
+
+  vpc_security_group_ids = [
+    aws_security_group.ec2_security_grp.id
+  ]
+
+  user_data = <<-EOF
+    #!/bin/bash
+    dnf update -y
+    dnf install -y nginx
+    echo "<h1>${each.value.page_content}</h1>" > /usr/share/nginx/html/index.html
+    systemctl enable nginx
+    systemctl start nginx
   EOF
-  depends_on = [
-  aws_route_table_association.private_asso_1
-   ]
-   tags = {
-    Name = "private-ec2-1"
-  }
-}
- 
-output "aws_ami" {
-  value = data.aws_ami.amazon_linux.id
-  
-}
 
-resource "aws_instance" "private_ec2_2" {
-  ami = data.aws_ami.amazon_linux.id  # dont use "" beacuse here not providing value just refrencing to other resource , if here provide direct ami id then have to use ami = "ami-0123456789abcdef0" (hardcoded) like that
-  instance_type = "t3.micro"   # "" use only when ur providing string value 
-  subnet_id = aws_subnet.private_subnet2.id
-  associate_public_ip_address = false 
-  vpc_security_group_ids = [ aws_security_group.ec2_security_grp.id ]
-   
-   user_data = <<-EOF
-  #!/bin/bash
-  dnf update -y
-  dnf install -y nginx
-  echo "<h1>Response from Server 2</h1>" > /usr/share/nginx/html/index.html
-  systemctl enable nginx
-  systemctl start nginx
-  EOF 
-#insted of this also can use user_data = file("path of the file.sh") in which script is written 
-  depends_on = [
-  aws_route_table_association.private_asso_2
-]
   tags = {
-    Name = "private-ec2-2"
+    Name = each.value.server_name
   }
 }
 
-resource "aws_lb_target_group_attachment" "ec2_1_tg"{
+
+
+resource "aws_lb_target_group_attachment" "this" {
+  for_each = local.ec2_instances
+
   target_group_arn = aws_lb_target_group.alb_target_grp.arn
-  target_id = aws_instance.ec2_private_1.id
+  target_id        = aws_instance.this[each.key].id
+  port             = 80
 }
- 
-resource "aws_lb_target_group_attachment" "ec2_2_tg" {
-  target_group_arn = aws_lb_target_group.alb_target_grp.arn
-  target_id        = aws_instance.private_ec2_2.id
-  port             = 80  #given not given no pb here because mentoned in target group
-}
+
 resource "aws_lb" "alb_for_ec2" {
   name               = "alb-for-ec2"
   internal           = false
   load_balancer_type = "application"
+  
+  
   security_groups    = [aws_security_group.alb_security_grp.id]
-  subnets            = [aws_subnet.public_subnet1.id , aws_subnet.public_subnet2.id] 
+  
+  subnets            = [aws_subnet.this["public_subnet1"].id , aws_subnet.this["public_subnet2"].id] 
    #here in documentation for expression is use
    # but in this project dont declare this subnets in one public resource 
     #of sunets thats why can use that here and used simple method.
