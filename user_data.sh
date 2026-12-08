@@ -3,6 +3,9 @@
 dnf update -y
 dnf install -y nginx
 
+systemctl enable amazon-ssm-agent
+systemctl start amazon-ssm-agent
+
 HOSTNAME=$(hostname)
 
 cat <<HTML > /usr/share/nginx/html/index.html
@@ -12,4 +15,5 @@ HTML
 
 systemctl enable nginx
 systemctl start nginx
+
 

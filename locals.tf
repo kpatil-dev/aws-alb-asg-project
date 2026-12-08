@@ -33,23 +33,23 @@ locals {
 
 locals {
   nat_gateways = {
-  nat1 = {
-    public_subnet_key = "public_subnet1"
-    nat_name          = "gw NAT1"
-  }
+    nat1 = {
+      public_subnet_key = "public_subnet1"
+      nat_name          = "gw NAT1"
+    }
 
-  nat2 = {
-     public_subnet_key = "public_subnet2"
-    nat_name          = "gw NAT2"
+    nat2 = {
+      public_subnet_key = "public_subnet2"
+      nat_name          = "gw NAT2"
+    }
   }
-}
 }
 
 locals {
   private_route_tables = {
     private_rt1 = {
       nat_gateway_key = "nat1"
-      subnet_key     = "private_subnet1"
+      subnet_key      = "private_subnet1"
     }
 
     private_rt2 = {
@@ -58,22 +58,22 @@ locals {
     }
   }
 }
-  
+
 
 
 
 locals {
   ec2_instances = {
     server1 = {
-      subnet_key = "private_subnet1"
-      server_name = "private-ec2-1"
+      subnet_key   = "private_subnet1"
+      server_name  = "private-ec2-1"
       page_content = "Response from server 1"
     }
-   server2 = {
-    subnet_key = "private_subnet2"
-    server_name = "private-ec2-2"
-    page_content = "Response from server 2"
-   } 
+    server2 = {
+      subnet_key   = "private_subnet2"
+      server_name  = "private-ec2-2"
+      page_content = "Response from server 2"
+    }
   }
 }
 
