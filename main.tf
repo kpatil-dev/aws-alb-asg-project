@@ -132,10 +132,13 @@ resource "aws_vpc_security_group_ingress_rule" "allow_http_ipv4" {
   ip_protocol       = "tcp"
   to_port           = 80
 }
-resource "aws_vpc_security_group_egress_rule" "allow_all_outbound_traffic_ipv4" {
-  security_group_id = aws_security_group.alb_security_grp.id
-  cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "-1" # semantically equivalent to all protocols
+resource "aws_vpc_security_group_egress_rule" "alb_to_ec2" {
+  security_group_id            = aws_security_group.alb_security_grp.id
+  referenced_security_group_id = aws_security_group.ec2_security_grp.id
+
+  ip_protocol = "tcp"
+  from_port   = 80
+  to_port     = 80
 }
 
 resource "aws_security_group" "ec2_security_grp" {
@@ -155,10 +158,13 @@ resource "aws_vpc_security_group_ingress_rule" "allow_http_fromalb_ipv4" {
   ip_protocol       = "tcp"
   to_port           = 80
 }
-resource "aws_vpc_security_group_egress_rule" "allow_all_ec2_outbound_traffic_ipv4" {
+resource "aws_vpc_security_group_egress_rule" "ec2_https_outbound" {
   security_group_id = aws_security_group.ec2_security_grp.id
   cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "-1" # semantically equivalent to all protocols
+
+  ip_protocol = "tcp"
+  from_port   = 443
+  to_port     = 443
 }
 #here also ssh ingress rule can be added from your bastion host sg 
 
