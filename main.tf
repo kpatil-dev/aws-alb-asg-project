@@ -184,45 +184,6 @@ data "aws_ami" "amazon_linux" {
   }
 }
 
-
-resource "aws_instance" "this" {
-  for_each = local.ec2_instances
-
-  ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t3.micro"
-
-  subnet_id = aws_subnet.this[each.value.subnet_key].id
-
-  associate_public_ip_address = false
-
-  vpc_security_group_ids = [
-    aws_security_group.ec2_security_grp.id
-  ]
-
-  user_data = <<-EOF
-    #!/bin/bash
-    dnf update -y
-    dnf install -y nginx
-    echo "<h1>${each.value.page_content}</h1>" > /usr/share/nginx/html/index.html
-    systemctl enable nginx
-    systemctl start nginx
-  EOF
-
-  tags = {
-    Name = each.value.server_name
-  }
-}
-
-
-
-resource "aws_lb_target_group_attachment" "this" {
-  for_each = local.ec2_instances
-
-  target_group_arn = aws_lb_target_group.alb_target_grp.arn
-  target_id        = aws_instance.this[each.key].id
-  port             = 80
-}
-
 resource "aws_lb" "alb_for_ec2" {
   name               = "alb-for-ec2"
   internal           = false
@@ -251,6 +212,45 @@ output "alb_url" {
   value = "http://${aws_lb.alb_for_ec2.dns_name}"
 }
 
+resource "aws_launch_template" "web_server" {
+  name_prefix = "${var.project_name}-"
+  image_id = data.aws_ami.amazon_linux.id
+  instance_type = var.instance_type
+
+vpc_security_group_ids = [ aws_security_group.ec2_security_grp.id ]
+
+user_data = filebase64("${path.module}/user_data.sh")
+  
+}
+
+resource "aws_autoscaling_group" "web_asg" {
+  name = "web-server-asg"
+  max_size = 4
+  min_size = 2
+  desired_capacity = 2
+
+  vpc_zone_identifier = [
+  aws_subnet.this["private_subnet1"].id, 
+  aws_subnet.this["private_subnet2"].id
+  ] 
+
+  target_group_arns = [aws_lb_target_group.alb_target_grp.arn]
+  health_check_type = "ELB"  # for ALB and NLB , EC2 for ec2 checks 
+  health_check_grace_period = 300 # this is time in sec. for check
+  launch_template {
+    id = aws_launch_template.web_server.id
+    version = "$Latest"
+
+  }
+  depends_on = [
+  aws_route_table_association.private ]
+  
+  tag {
+    key = "name"
+    value = "asg-web-server"
+   propagate_at_launch = true  # means this tag also applies on new instances
+  }
+}
 
 
 
