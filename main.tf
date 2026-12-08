@@ -180,15 +180,7 @@ resource "aws_lb_target_group" "alb_target_grp" {
     # AWS default health-check settings are sufficient for this project,
     # so custom health-check arguments are not specified.
 }
-data "aws_ami" "amazon_linux" {
-  most_recent = true
-  owners      = ["amazon"]
 
-  filter {
-    name   = "name"
-    values = ["al2023-ami-*-x86_64"] #al = amazon linux 2023 x86_64 arch
-  }
-}
 
 resource "aws_lb" "alb_for_ec2" {
   name               = "alb-for-ec2"
@@ -220,7 +212,7 @@ output "alb_url" {
 
 resource "aws_launch_template" "web_server" {
   name_prefix = "${var.project_name}-"
-  image_id = data.aws_ami.amazon_linux.id
+  image_id = var.ami_id
   instance_type = var.instance_type
 
 vpc_security_group_ids = [ aws_security_group.ec2_security_grp.id ]
