@@ -285,3 +285,12 @@ resource "aws_iam_instance_profile" "ec2_profile" {
   name = "${var.project_name}-instance-profile"
   role = aws_iam_role.ssm_iam_role.name
 }                                     
+terraform {
+  backend "s3" {
+    bucket       = "alb-asg-terraform-state09-12-2026" #bucket name 
+    key          = "alb-asg/terraform.tfstate"         # path of state file is stored inside the bucket.access_key,
+    region       = "ap-south-1"                         
+    encrypt      = true  #encryption
+    use_lockfile = true  #state locking prevents multi user from modify statefile at he same time. 
+  }
+}
