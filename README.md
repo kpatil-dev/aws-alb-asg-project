@@ -1,190 +1,185 @@
-# AWS Highly Available Web App with ALB and Auto Scaling (Terraform)
+# Highly Available Web App on AWS using Terraform
 
-A highly available Nginx web application on AWS, built entirely with Terraform. Traffic enters through an Application Load Balancer and is served by an Auto Scaling Group of EC2 instances in private subnets across two Availability Zones.
+## Overview
 
-This started as a basic ALB + 2 EC2 project and is being extended step by step towards a production-ready setup (see [Status](#status-against-the-practice-brief)).
+In this project I deployed a highly available Nginx web application on AWS using Terraform.
+
+I created a VPC with public and private subnets across two Availability Zones. An internet-facing Application Load Balancer receives the traffic and sends it to EC2 instances running Nginx in the private subnets. The instances are managed by an Auto Scaling Group, so if one instance fails, a new one is launched automatically.
+
+Everything is created with Terraform code, so I can build and destroy the whole setup with a few commands instead of clicking in the AWS Console.
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    user([Internet users])
-    subgraph VPC["VPC 10.0.0.0/16"]
-        igw[Internet Gateway]
-        subgraph AZ1["Availability Zone 1"]
-            pub1["Public subnet 1<br/>ALB node + NAT GW 1"]
-            priv1["Private subnet 1<br/>EC2 (nginx)"]
-        end
-        subgraph AZ2["Availability Zone 2"]
-            pub2["Public subnet 2<br/>ALB node + NAT GW 2"]
-            priv2["Private subnet 2<br/>EC2 (nginx)"]
-        end
-        alb{{"Application Load Balancer :80"}}
-        asg["Auto Scaling Group<br/>min 2 / max 4, ELB health checks"]
-    end
-    ssm[(AWS Systems Manager<br/>Session Manager)]
-    s3[(S3 bucket<br/>Terraform remote state)]
-
-    user --> igw --> alb
-    alb --> priv1
-    alb --> priv2
-    asg -.manages.-> priv1
-    asg -.manages.-> priv2
-    priv1 -->|outbound via NAT| pub1
-    priv2 -->|outbound via NAT| pub2
-    priv1 -.shell access.-> ssm
-    priv2 -.shell access.-> ssm
+```text
+                      Internet
+                          |
+                  Internet Gateway
+                          |
+        Application Load Balancer (port 80)
+           /                          \
+ Public subnet 1                 Public subnet 2
+ (ALB, NAT Gateway 1)            (ALB, NAT Gateway 2)
+          |                              |
+ Private subnet 1                Private subnet 2
+ EC2 (Nginx)                     EC2 (Nginx)
+        \                              /
+         Auto Scaling Group (min 2, max 4)
 ```
+
+The project runs in the Mumbai region (`ap-south-1`) across two Availability Zones. The region is set with a variable and the Availability Zones are picked using a Terraform data source, so I did not hardcode the zone names.
 
 ### Components
 
-| Component | Details |
-|---|---|
-| VPC | CIDR from a variable (`10.0.0.0/16` in the example) |
-| Subnets | 2 public + 2 private, CIDRs generated with `cidrsubnet()`, AZs chosen with a data source |
-| Internet Gateway | Public route table sends `0.0.0.0/0` to the IGW |
-| NAT Gateways | One per AZ, each private subnet has its own route table pointing to its local NAT |
-| ALB | Internet-facing, HTTP listener on port 80, target group health check on `/` |
-| Auto Scaling Group | Launch template, min 2 / max 4 / desired 2, `health_check_type = "ELB"`, 300 s grace period, registered with the target group |
-| EC2 | Amazon Linux 2023, Nginx installed through user data, no public IP |
-| Access | SSM Session Manager (IAM role with `AmazonSSMManagedInstanceCore`), no SSH, no open ports |
-| State | S3 backend with versioning, encryption, public access block and `use_lockfile` locking |
+- **VPC:** custom VPC, the CIDR block comes from a variable (`10.0.0.0/16`).
+- **Public subnets:** two subnets that hold the Application Load Balancer and the NAT Gateways.
+- **Private subnets:** two subnets that hold the EC2 instances.
+- **Internet Gateway:** gives internet access to the public subnets.
+- **NAT Gateways:** one in each Availability Zone. They let the private instances go out to the internet for package installation, but nobody can connect to the instances from outside.
+- **Application Load Balancer:** receives HTTP requests on port 80 and forwards them to healthy instances.
+- **Target Group:** does health checks on the `/` path.
+- **Launch Template and Auto Scaling Group:** launches Amazon Linux 2023 instances with Nginx installed using user data. The group keeps a minimum of 2 and a maximum of 4 instances and uses the load balancer health check, so unhealthy instances are replaced.
+- **Security Groups:** control which traffic is allowed.
+- **IAM role for SSM:** lets me connect to the instances using Session Manager.
+- **S3 backend:** stores the Terraform state remotely.
 
-### Security groups
+## Network Design
 
-- **ALB SG:** inbound 80 from `0.0.0.0/0`; outbound only TCP 80 to the EC2 security group.
-- **EC2 SG:** inbound 80 only from the ALB security group; outbound only TCP 443 (package downloads and SSM).
+I did not write the subnet CIDRs by hand. They are generated from the VPC CIDR using the `cidrsubnet()` function, so if I change the VPC range the subnets change with it.
 
-## Status against the practice brief
-
-### Part 1: production-readiness gaps
-
-| # | Gap | Status | How |
-|---|---|---|---|
-| 1 | Only works in one region | Partly fixed | Region is a variable and AZs come from `aws_availability_zones`. **Remaining:** `ami_id` is region-specific, so another region needs a different AMI. Plan: use the SSM public parameter for Amazon Linux 2023. |
-| 2 | Subnets not tied to VPC range | Fixed | `cidrsubnet(var.vpc_cidr, 8, netnum)` |
-| 3 | Copy-paste | Mostly fixed | `for_each` over maps in `locals.tf`. **Remaining:** adding a third AZ still means editing the maps by hand. Plan: drive them from one `az_count` variable. |
-| 4 | Nothing replaces a failed server | Fixed | Auto Scaling Group with ELB health checks |
-| 5 | Unclear how changes deploy | Not fixed yet | The launch template uses `$Latest`, but there is no `instance_refresh`, so a user data change does **not** replace running servers. Plan: add `instance_refresh` (rolling). |
-| 6 | AMI can change without warning | Fixed | AMI is pinned through a variable |
-| 7 | Traffic not encrypted | Not done | HTTP only. Plan: ACM certificate, 443 listener, 80 to 443 redirect. |
-| 8 | Everything can go out to the internet | Fixed | Egress restricted as above |
-| 9 | No way to log in | Fixed | SSM Session Manager |
-| 10 | State on laptop | Fixed | S3 backend with locking and versioning (bootstrapped from `backend/`) |
-| 11 | No visibility | Not done | Plan: CloudWatch alarm on `HealthyHostCount` with SNS email, ALB access logs |
-| 12 | Cost (2 NAT gateways) | Not done | Plan: VPC endpoints (S3 gateway and SSM interface endpoints) to remove NAT |
-
-### Part 2: use cases
-
-| # | Use case | Status |
+| Resource | CIDR | Availability Zone |
 |---|---|---|
-| 1 | Self-healing and scaling | Self-healing done. Scaling policy not yet. |
-| 2 | Zero-downtime release and 10% canary | Not done |
-| 3 | HTTPS only and `/api` routing | Not done |
-| 4 | No internet for servers, no NAT | Not done (SSM currently works through NAT) |
-| 5 | Ready for a team | Remote state and locking done. dev/prod environments not yet. |
-| 6 | Private PostgreSQL | Not done |
-| 7 | Alarms, access logs, rate limiting | Not done |
-| 8 | Connect a second VPC | Not done |
+| VPC | `10.0.0.0/16` | Mumbai |
+| Public Subnet 1 | `10.0.1.0/24` | first AZ |
+| Public Subnet 2 | `10.0.2.0/24` | second AZ |
+| Private Subnet 1 | `10.0.11.0/24` | first AZ |
+| Private Subnet 2 | `10.0.12.0/24` | second AZ |
 
-### Part 3: console labs
+The subnets, NAT Gateways and private route tables are created with `for_each`, so I did not copy and paste the same resource many times.
 
-Written answers will be added in `labs/` (status: not started / in progress, update this line).
+Each private subnet has its own route table that sends internet traffic to the NAT Gateway in the same Availability Zone. That way, if one zone has a problem, the other zone still works on its own.
 
-## Decisions
+### Traffic Flow
 
-> Edit this section so it reflects your own reasoning. These are the choices visible in the code.
+1. A user sends an HTTP request to the ALB DNS name.
+2. The ALB receives it through the public subnets.
+3. The ALB forwards it to a healthy EC2 instance in the target group.
+4. Nginx handles the request and sends the response back through the ALB.
 
-| Decision | Why | Alternatives considered |
-|---|---|---|
-| Servers in private subnets | No public IP and no direct inbound path, so only the ALB can reach them | Public subnets (simpler and cheaper, but a larger attack surface) |
-| One NAT gateway per AZ | A NAT gateway lives in one AZ, so a shared one would be a cross-AZ dependency and a single point of failure | Single NAT (cheaper, fine for dev), VPC endpoints (no NAT at all, planned) |
-| ASG with `health_check_type = "ELB"` | Replaces servers that are running but failing the load balancer check, not only stopped ones | EC2 health checks (miss application failures), fixed instances (no healing) |
-| SSM Session Manager instead of SSH | No keys, no open ports, no bastion host, access controlled by IAM | SSH with a bastion host |
-| Egress limited to 443 on app servers | Servers only need package downloads and SSM, and ALB only needs to reach the servers | Allow all outbound (simpler, less secure) |
-| Pinned AMI | Prevents an unplanned image change from replacing servers on the next apply | `most_recent = true` data source, SSM parameter (planned, for region portability) |
-| Remote state bootstrapped from a separate `backend/` folder | A backend bucket cannot be created by the configuration that uses it | Create the bucket manually in the console |
-| S3 native locking (`use_lockfile`) | Prevents two people applying at once without needing a DynamoDB table | DynamoDB locking table |
+The EC2 instances have no public IP addresses and cannot be reached directly from the internet. The NAT Gateways are only used for outbound traffic from the private instances.
 
-## Things that did not work, and what I learned
+## Security Configuration
 
-> Fill this in honestly. The brief values this as much as the working parts.
+- The ALB security group allows inbound HTTP on port 80 from anywhere.
+- The ALB security group allows outbound traffic only to the EC2 security group on port 80.
+- The EC2 security group allows inbound HTTP on port 80 only from the ALB security group.
+- The EC2 security group allows outbound traffic only on port 443, which is enough for package downloads and SSM.
+- There is no SSH and no key pair. I connect to the instances with AWS Systems Manager Session Manager, using an IAM role with the `AmazonSSMManagedInstanceCore` policy.
+- The AMI ID is a variable, so the image only changes when I change it myself.
 
-- (example) ...what failed...: ...what I learned...
+## Self Healing
 
-## Project structure
+The Auto Scaling Group uses the ALB health check (`health_check_type = "ELB"`). To test this, I terminated one instance from the EC2 console. The Auto Scaling Group launched a new instance and the target group became healthy again without me running Terraform.
+
+## Remote State
+
+The Terraform state is stored in an S3 bucket. The bucket has versioning turned on, encryption enabled and public access blocked. State locking is enabled with `use_lockfile`, so two people cannot apply at the same time.
+
+The bucket is created separately from the `backend` folder, because the bucket must already exist before Terraform can use it as a backend.
+
+## Terraform Resources Used
+
+- `aws_vpc`, `aws_subnet`, `aws_internet_gateway`
+- `aws_eip`, `aws_nat_gateway`
+- `aws_route_table`, `aws_route_table_association`
+- `aws_security_group`, `aws_vpc_security_group_ingress_rule`, `aws_vpc_security_group_egress_rule`
+- `aws_lb`, `aws_lb_listener`, `aws_lb_target_group`
+- `aws_launch_template`, `aws_autoscaling_group`
+- `aws_iam_role`, `aws_iam_role_policy_attachment`, `aws_iam_instance_profile`
+- `aws_s3_bucket` and related resources for the remote state
+
+## Project Structure
 
 ```text
 aws-alb-asg-project/
 ├── backend/
-│   └── main.tf                  # one-time bootstrap: S3 bucket for remote state
-├── main.tf                      # VPC, subnets, NAT, security groups, ALB, ASG, IAM, S3 backend config
-├── locals.tf                    # subnet, NAT and route table maps
+│   └── main.tf              # creates the S3 bucket for remote state
+├── main.tf                  # VPC, NAT, security groups, ALB, Auto Scaling Group, IAM
+├── locals.tf                # maps used with for_each (subnets, NAT, route tables)
 ├── variables.tf
 ├── providers.tf
-├── user_data.sh                 # installs and starts nginx and SSM agent
+├── user_data.sh             # installs and starts Nginx and the SSM agent
 ├── terraform.tfvars.example
 ├── .terraform.lock.hcl
 └── README.md
 ```
 
+## Prerequisites
+
+- An AWS account
+- AWS CLI configured with credentials
+- Terraform 1.10 or newer
+- Git
+
 ## Deployment
 
-Prerequisites: AWS account, AWS CLI configured, Terraform 1.10 or newer (needed for `use_lockfile`), Git.
+Clone the repository:
 
-1. Create the state bucket once:
+```bash
+git clone https://github.com/kpatil-dev/aws-alb-asg-project.git
+cd aws-alb-asg-project
+```
 
-   ```bash
-   cd backend
-   terraform init
-   terraform apply
-   cd ..
-   ```
+Create the S3 bucket for the state (only needed once):
 
-2. Copy the example variables and edit them:
+```bash
+cd backend
+terraform init
+terraform apply
+cd ..
+```
 
-   ```bash
-   cp terraform.tfvars.example terraform.tfvars
-   ```
+Create your variables file and set a valid Amazon Linux 2023 AMI ID for your region:
 
-   Set `ami_id` to an Amazon Linux 2023 AMI **for your region**.
+```bash
+cp terraform.tfvars.example terraform.tfvars
+```
 
-3. Deploy:
+Deploy:
 
-   ```bash
-   terraform init
-   terraform validate
-   terraform plan
-   terraform apply
-   terraform output alb_url
-   ```
+```bash
+terraform init
+terraform validate
+terraform plan
+terraform apply
+```
 
-4. Open the URL. Refresh to see responses from different servers.
+After the apply finishes, get the load balancer URL and open it in a browser:
 
-### Testing self-healing
+```bash
+terraform output alb_url
+```
 
-Terminate one instance in the EC2 console. The ASG launches a replacement and the ALB target group returns to healthy without running Terraform.
+Refreshing the page shows which server answered the request.
 
-### Connecting to a server
-
-EC2 console, select the instance, Connect, Session Manager. No SSH key is needed.
+To connect to a server, go to the EC2 console, select the instance, click Connect and choose Session Manager.
 
 ## Cleanup
 
-NAT gateways, the ALB and EC2 instances are billed by the hour:
+NAT Gateways, the load balancer and EC2 instances are charged by the hour, so I destroy everything after testing:
 
 ```bash
 terraform destroy
 ```
 
-The state bucket in `backend/` is destroyed separately, after the main stack.
+The state bucket in the `backend` folder is destroyed separately, after the main project.
 
-## What I learned
+## What I Learned
 
-- Building a multi-AZ VPC with public and private subnets in Terraform.
-- Generating subnets with `cidrsubnet()` and building repeated resources with `for_each`.
-- How route tables, the internet gateway and NAT gateways make a subnet public or private.
-- Restricting traffic with security groups, including egress rules.
-- How an ASG with ELB health checks replaces failed servers.
-- Accessing private servers with SSM instead of SSH.
-- Remote state, locking and versioning, and why a backend bucket is bootstrapped separately.
+- How to build a VPC with public and private subnets across two Availability Zones.
+- How route tables, the Internet Gateway and NAT Gateways decide if a subnet is public or private.
+- How to avoid hardcoding by using variables, data sources, `cidrsubnet()` and `for_each`.
+- How security groups work and why outbound rules should also be restricted.
+- How an Auto Scaling Group with load balancer health checks replaces a failed server.
+- How to access private servers using Session Manager instead of SSH.
+- Why Terraform state should be stored remotely with locking and versioning.
+- How to debug an unhealthy target in the ALB target group.
